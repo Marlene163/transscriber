@@ -1,8 +1,13 @@
 // Stimmen einrichten: Personen anlegen, Stimmprobe aufnehmen, löschen.
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../engine.dart';
 import '../mic.dart';
@@ -26,6 +31,45 @@ class _VoicesScreenState extends State<VoicesScreen> {
           EnrollScreen(engine: widget.engine, store: store, existing: existing),
     ));
     if (mounted) setState(() {});
+  }
+
+  void _snack(String msg) {
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(msg, style: const TextStyle(fontSize: 20)),
+    ));
+  }
+
+  Future<void> _backup() async {
+    if (store.people.isEmpty) {
+      _snack('Noch keine Stimmen zum Sichern.');
+      return;
+    }
+    try {
+      final dir = await getTemporaryDirectory();
+      final file = File('${dir.path}/Opa-Untertitel-Stimmen.json');
+      await file.writeAsString(store.exportJson());
+      await SharePlus.instance.share(ShareParams(
+        files: [XFile(file.path, mimeType: 'application/json')],
+        subject: 'Opa-Untertitel: Stimmen',
+        text: 'Stimmen-Sicherung für die Opa-Untertitel-App '
+            '(${store.people.length} Personen).',
+      ));
+    } catch (e) {
+      _snack('Sichern fehlgeschlagen: $e');
+    }
+  }
+
+  Future<void> _restore() async {
+    try {
+      final picked = await FilePicker.pickFile();
+      if (picked == null) return;
+      final text = utf8.decode(await picked.readAsBytes());
+      final n = store.importJson(text);
+      setState(() {});
+      _snack(n == 1 ? '1 Stimme übernommen.' : '$n Stimmen übernommen.');
+    } catch (e) {
+      _snack('Wiederherstellen fehlgeschlagen: $e');
+    }
   }
 
   Future<void> _delete(Speaker p) async {
@@ -55,6 +99,20 @@ class _VoicesScreenState extends State<VoicesScreen> {
       appBar: AppBar(
         title: const Text('Stimmen', style: TextStyle(fontSize: 28)),
         backgroundColor: const Color(0xFF111111),
+        actions: [
+          IconButton(
+            tooltip: 'Stimmen sichern / teilen',
+            iconSize: 30,
+            icon: const Icon(Icons.ios_share),
+            onPressed: _backup,
+          ),
+          IconButton(
+            tooltip: 'Stimmen wiederherstellen',
+            iconSize: 30,
+            icon: const Icon(Icons.file_open_outlined),
+            onPressed: _restore,
+          ),
+        ],
       ),
       floatingActionButton: FloatingActionButton.extended(
         onPressed: () => _enroll(),
@@ -68,7 +126,8 @@ class _VoicesScreenState extends State<VoicesScreen> {
                 child: Text(
                   'Noch niemand eingerichtet.\n\n'
                   'Jede Person spricht einmal etwa 15 Sekunden einen Text vor. '
-                  'Danach erkennt die App die Stimme wieder.',
+                  'Danach erkennt die App die Stimme wieder.\n\n'
+                  'Schon eine Sicherung? Oben rechts auf das Ordner-Symbol tippen.',
                   style: TextStyle(fontSize: 24, color: Colors.white70),
                   textAlign: TextAlign.center,
                 ),

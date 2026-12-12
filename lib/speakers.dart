@@ -195,6 +195,35 @@ class AppStore extends ChangeNotifier {
     changed();
   }
 
+  // ---- Sichern / Wiederherstellen ----------------------------------------
+
+  static const _exportTag = 'opa-untertitel-stimmen';
+
+  String exportJson() => const JsonEncoder.withIndent(' ').convert({
+        'app': _exportTag,
+        'version': 1,
+        'people': people.map((p) => p.toJson()).toList(),
+      });
+
+  /// Übernimmt Stimmen aus einer Sicherung. Personen mit gleichem Namen werden
+  /// ersetzt, neue hinzugefügt. Gibt die Anzahl übernommener Personen zurück.
+  int importJson(String text) {
+    final j = jsonDecode(text);
+    if (j is! Map<String, dynamic> || j['app'] != _exportTag) {
+      throw const FormatException('Das ist keine Stimmen-Sicherung dieser App.');
+    }
+    final imported = (j['people'] as List)
+        .map((e) => Speaker.fromJson(e as Map<String, dynamic>))
+        .toList();
+    for (final p in imported) {
+      people.removeWhere(
+          (x) => x.name.trim().toLowerCase() == p.name.trim().toLowerCase());
+      people.add(p);
+    }
+    changed();
+    return imported.length;
+  }
+
   void removePerson(Speaker p) {
     people.remove(p);
     changed();
