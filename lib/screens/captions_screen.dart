@@ -1,0 +1,410 @@
+// Hauptbildschirm: große Untertitel mit Sprechernamen.
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:flutter/material.dart';
+
+import '../engine.dart';
+import '../mic.dart';
+import '../speakers.dart';
+import 'voices_screen.dart';
+
+class _Line {
+  final int index;
+  String text = '';
+  bool pending = true;
+  Float32List? embedding;
+  double seconds;
+  Speaker? speaker;
+  bool unsure = true;
+  bool corrected = false;
+  _Line(this.index, this.seconds);
+}
+
+class CaptionsScreen extends StatefulWidget {
+  final Engine engine;
+  final AppStore store;
+  const CaptionsScreen({super.key, required this.engine, required this.store});
+
+  @override
+  State<CaptionsScreen> createState() => _CaptionsScreenState();
+}
+
+class _CaptionsScreenState extends State<CaptionsScreen> {
+  final _mic = Mic();
+  final _lines = <_Line>[];
+  final _byIndex = <int, _Line>{};
+  StreamSubscription<EngineEvent>? _sub;
+  bool _listening = false;
+  bool _speaking = false;
+
+  static const _maxLines = 300;
+
+  AppStore get store => widget.store;
+
+  @override
+  void initState() {
+    super.initState();
+    _sub = widget.engine.events.listen(_onEvent);
+    store.addListener(_onStore);
+  }
+
+  void _onStore() => setState(() {});
+
+  void _onEvent(EngineEvent e) {
+    if (!mounted) return;
+    setState(() {
+      switch (e) {
+        case final SpeechState ev:
+          _speaking = ev.speaking;
+        case final SegmentStarted ev:
+          final line = _Line(ev.index, ev.seconds);
+          _lines.add(line);
+          _byIndex[ev.index] = line;
+          if (_lines.length > _maxLines) {
+            _byIndex.remove(_lines.removeAt(0).index);
+          }
+        case final SegmentDone ev:
+          final line = _byIndex[ev.index];
+          if (line == null) return;
+          if (ev.text.isEmpty) {
+            _lines.remove(line);
+            _byIndex.remove(ev.index);
+            return;
+          }
+          line
+            ..text = ev.text
+            ..pending = false
+            ..embedding = ev.embedding
+            ..seconds = ev.seconds;
+          final m = store.classify(ev.embedding, ev.seconds);
+          line
+            ..speaker = m.speaker
+            ..unsure = m.unsure;
+      }
+    });
+  }
+
+  Future<void> _toggle() async {
+    if (_listening) {
+      await _mic.stop();
+      widget.engine.flush();
+      setState(() {
+        _listening = false;
+        _speaking = false;
+      });
+    } else {
+      final ok = await _mic.start(widget.engine.acceptAudio);
+      if (!ok) {
+        _snack('Bitte Mikrofon-Zugriff in den Einstellungen erlauben.');
+        return;
+      }
+      setState(() => _listening = true);
+    }
+  }
+
+  void _snack(String msg) {
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(msg, style: const TextStyle(fontSize: 22)),
+    ));
+  }
+
+  void _clear() {
+    setState(() {
+      _lines.clear();
+      _byIndex.clear();
+    });
+    store.resetGuests();
+  }
+
+  void _setFont(double delta) {
+    store.fontSize = (store.fontSize + delta).clamp(24.0, 96.0);
+    store.changed();
+  }
+
+  Future<void> _openVoices() async {
+    if (_listening) await _toggle();
+    if (!mounted) return;
+    await Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => VoicesScreen(engine: widget.engine, store: store),
+    ));
+  }
+
+  // ---- Korrektur per Antippen ---------------------------------------------
+
+  Future<void> _correct(_Line line) async {
+    if (line.pending) return;
+    final options = [...store.people, ...store.guests];
+    final chosen = await showModalBottomSheet<Object>(
+      context: context,
+      backgroundColor: const Color(0xFF1A1A1A),
+      isScrollControlled: true,
+      builder: (ctx) => SafeArea(
+        child: SingleChildScrollView(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            const Padding(
+              padding: EdgeInsets.all(20),
+              child: Text('Wer hat das gesagt?', style: TextStyle(fontSize: 28)),
+            ),
+            for (final s in options)
+              ListTile(
+                leading: CircleAvatar(backgroundColor: s.color, radius: 16),
+                title: Text(s.name, style: const TextStyle(fontSize: 26)),
+                onTap: () => Navigator.pop(ctx, s),
+              ),
+            ListTile(
+              leading: const CircleAvatar(
+                  backgroundColor: unsureColor, radius: 16),
+              title: const Text('Weiß nicht', style: TextStyle(fontSize: 26)),
+              onTap: () => Navigator.pop(ctx, 'unknown'),
+            ),
+            if (store.people.isEmpty)
+              const Padding(
+                padding: EdgeInsets.all(16),
+                child: Text(
+                  'Tipp: Unter „Stimmen“ Personen einrichten, dann stehen sie hier zur Auswahl.',
+                  style: TextStyle(fontSize: 18, color: Colors.white70),
+                ),
+              ),
+            const SizedBox(height: 12),
+          ]),
+        ),
+      ),
+    );
+    if (chosen == null || !mounted) return;
+    setState(() {
+      if (chosen is Speaker) {
+        line
+          ..speaker = chosen
+          ..unsure = false
+          ..corrected = true;
+        // Lernen nur bei Sätzen mit brauchbarem Stimmabdruck.
+        if (line.seconds >= 1.0) store.correct(chosen, line.embedding);
+      } else {
+        line
+          ..speaker = null
+          ..unsure = true;
+      }
+    });
+  }
+
+  // ---- Einstellungen -------------------------------------------------------
+
+  void _openSettings() {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: const Color(0xFF1A1A1A),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              const Text('Sprechererkennung', style: TextStyle(fontSize: 26)),
+              const SizedBox(height: 8),
+              const Text(
+                'Links: Namen öfter anzeigen (mehr Verwechslungen).\n'
+                'Rechts: vorsichtiger (öfter „?“).',
+                style: TextStyle(fontSize: 18, color: Colors.white70),
+                textAlign: TextAlign.center,
+              ),
+              Slider(
+                value: store.threshold,
+                min: 0.30,
+                max: 0.70,
+                divisions: 8,
+                label: store.threshold.toStringAsFixed(2),
+                onChanged: (v) {
+                  setLocal(() => store.threshold = v);
+                },
+                onChangeEnd: (_) => store.changed(),
+              ),
+              const SizedBox(height: 8),
+              OutlinedButton(
+                onPressed: () {
+                  store.resetGuests();
+                  Navigator.pop(ctx);
+                },
+                child: const Padding(
+                  padding: EdgeInsets.all(8),
+                  child: Text('Gäste vergessen', style: TextStyle(fontSize: 20)),
+                ),
+              ),
+            ]),
+          ),
+        ),
+      ),
+    );
+  }
+
+  // ---- Anzeige -------------------------------------------------------------
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: SafeArea(
+        child: Column(children: [
+          _topBar(),
+          Expanded(child: _captions()),
+          _bottomButton(),
+        ]),
+      ),
+    );
+  }
+
+  Widget _topBar() {
+    Widget btn(IconData icon, String label, VoidCallback onTap) => Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+          child: TextButton(
+            onPressed: onTap,
+            style: TextButton.styleFrom(foregroundColor: Colors.white),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              Icon(icon, size: 34),
+              Text(label, style: const TextStyle(fontSize: 14)),
+            ]),
+          ),
+        );
+
+    return Container(
+      color: const Color(0xFF111111),
+      padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 8),
+      child: Row(children: [
+        btn(Icons.record_voice_over, 'Stimmen', _openVoices),
+        btn(Icons.text_decrease, 'Kleiner', () => _setFont(-6)),
+        btn(Icons.text_increase, 'Größer', () => _setFont(6)),
+        const Spacer(),
+        AnimatedContainer(
+          duration: const Duration(milliseconds: 150),
+          width: 22,
+          height: 22,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: !_listening
+                ? Colors.transparent
+                : _speaking
+                    ? Colors.greenAccent
+                    : Colors.white24,
+          ),
+        ),
+        const SizedBox(width: 12),
+        btn(Icons.tune, 'Einstellen', _openSettings),
+        btn(Icons.delete_outline, 'Löschen', _clear),
+      ]),
+    );
+  }
+
+  Widget _captions() {
+    final fs = store.fontSize;
+    if (_lines.isEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(32),
+          child: Text(
+            _listening
+                ? 'Ich höre zu …'
+                : store.people.isEmpty
+                    ? 'Auf „Start“ tippen.\n\nTipp: Unter „Stimmen“ die Familie einrichten, dann erscheinen Namen.'
+                    : 'Auf „Start“ tippen.',
+            style: TextStyle(fontSize: fs * 0.7, color: Colors.white54),
+            textAlign: TextAlign.center,
+          ),
+        ),
+      );
+    }
+
+    // reverse: neueste Zeile unten, Liste bleibt automatisch am Ende.
+    return ListView.builder(
+      reverse: true,
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+      itemCount: _lines.length,
+      itemBuilder: (context, i) {
+        final idx = _lines.length - 1 - i;
+        final line = _lines[idx];
+        final prev = idx > 0 ? _lines[idx - 1] : null;
+        final sameAsPrev = prev != null &&
+            !prev.pending &&
+            !line.pending &&
+            !line.unsure &&
+            !prev.unsure &&
+            prev.speaker == line.speaker;
+        return _lineWidget(line, fs, showName: !sameAsPrev);
+      },
+    );
+  }
+
+  Widget _lineWidget(_Line line, double fs, {required bool showName}) {
+    final color = line.unsure || line.speaker == null
+        ? unsureColor
+        : line.speaker!.color;
+    final name = line.pending
+        ? ''
+        : line.speaker == null
+            ? '?'
+            : line.unsure
+                ? '${line.speaker!.name} ?'
+                : line.speaker!.name;
+
+    return InkWell(
+      onTap: () => _correct(line),
+      child: Padding(
+        padding: EdgeInsets.only(top: showName ? fs * 0.45 : fs * 0.1),
+        child: IntrinsicHeight(
+          child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Container(width: 8, color: line.pending ? Colors.white12 : color),
+            const SizedBox(width: 16),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (showName && name.isNotEmpty)
+                    Text(name,
+                        style: TextStyle(
+                          fontSize: fs * 0.55,
+                          fontWeight: FontWeight.bold,
+                          color: color,
+                        )),
+                  Text(
+                    line.pending ? '…' : line.text,
+                    style: TextStyle(
+                      fontSize: fs,
+                      height: 1.25,
+                      color: line.pending ? Colors.white38 : Colors.white,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ]),
+        ),
+      ),
+    );
+  }
+
+  Widget _bottomButton() {
+    return Padding(
+      padding: const EdgeInsets.all(12),
+      child: SizedBox(
+        width: double.infinity,
+        height: 88,
+        child: FilledButton.icon(
+          onPressed: _toggle,
+          style: FilledButton.styleFrom(
+            backgroundColor:
+                _listening ? const Color(0xFFC62828) : const Color(0xFF2E7D32),
+            foregroundColor: Colors.white,
+          ),
+          icon: Icon(_listening ? Icons.stop : Icons.mic, size: 44),
+          label: Text(_listening ? 'Stopp' : 'Start',
+              style: const TextStyle(fontSize: 36)),
+        ),
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    _sub?.cancel();
+    store.removeListener(_onStore);
+    _mic.dispose();
+    super.dispose();
+  }
+}
