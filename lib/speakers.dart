@@ -28,6 +28,9 @@ class Speaker {
   Color color;
   final bool isGuest;
 
+  /// Text dieser Person nicht anzeigen (z. B. schwer verständliche Stimme).
+  bool hidden;
+
   /// Die ersten [enrollCount] Abdrücke stammen aus der Stimmprobe,
   /// alles danach aus Korrekturen im Gespräch.
   int enrollCount;
@@ -40,6 +43,7 @@ class Speaker {
     required this.color,
     required this.embeddings,
     this.isGuest = false,
+    this.hidden = false,
     int? enrollCount,
   }) : enrollCount = enrollCount ?? embeddings.length {
     updateCentroid();
@@ -91,6 +95,7 @@ class Speaker {
         'name': name,
         'color': color.toARGB32(),
         'enrollCount': enrollCount,
+        'hidden': hidden,
         'embeddings': embeddings.map((e) => e.toList()).toList(),
       };
 
@@ -99,6 +104,7 @@ class Speaker {
         name: j['name'] as String,
         color: Color(j['color'] as int),
         enrollCount: j['enrollCount'] as int?,
+        hidden: j['hidden'] as bool? ?? false,
         embeddings: (j['embeddings'] as List)
             .map((e) => Float32List.fromList(
                 (e as List).map((x) => (x as num).toDouble()).toList()))
@@ -222,6 +228,13 @@ class AppStore extends ChangeNotifier {
     }
     changed();
     return imported.length;
+  }
+
+  bool get anyHidden => people.any((p) => p.hidden);
+
+  void setHidden(Speaker p, bool value) {
+    p.hidden = value;
+    changed();
   }
 
   void removePerson(Speaker p) {

@@ -143,9 +143,24 @@ class _VoicesScreenState extends State<VoicesScreen> {
                     leading: CircleAvatar(backgroundColor: p.color, radius: 20),
                     title: Text(p.name,
                         style: TextStyle(fontSize: 28, color: p.color)),
-                    subtitle: Text('${p.embeddings.length} Stimmabdrücke',
-                        style: const TextStyle(fontSize: 16)),
+                    subtitle: Text(
+                        p.hidden
+                            ? 'Text wird ausgeblendet'
+                            : '${p.embeddings.length} Stimmabdrücke',
+                        style: TextStyle(
+                            fontSize: 16,
+                            color: p.hidden ? Colors.orangeAccent : null)),
                     trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                      IconButton(
+                        tooltip: p.hidden ? 'Text wieder anzeigen' : 'Text ausblenden',
+                        iconSize: 32,
+                        icon: Icon(p.hidden ? Icons.visibility_off : Icons.visibility,
+                            color: p.hidden ? Colors.orangeAccent : null),
+                        onPressed: () {
+                          store.setHidden(p, !p.hidden);
+                          setState(() {});
+                        },
+                      ),
                       IconButton(
                         tooltip: 'Weitere Stimmprobe',
                         iconSize: 32,

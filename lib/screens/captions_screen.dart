@@ -365,13 +365,45 @@ class _CaptionsScreenState extends State<CaptionsScreen> {
         final idx = _lines.length - 1 - i;
         final line = _lines[idx];
         final prev = idx > 0 ? _lines[idx - 1] : null;
+        if (_isHidden(line)) {
+          // Mehrere ausgeblendete Sätze hintereinander: nur ein Hinweis.
+          if (prev != null && _isHidden(prev)) return const SizedBox.shrink();
+          return _hiddenWidget(line, fs);
+        }
         final sameAsPrev = prev != null &&
+            !_isHidden(prev) &&
             !prev.unsure &&
             !line.unsure &&
             line.speaker != null &&
             prev.speaker == line.speaker;
         return _lineWidget(line, fs, showName: !sameAsPrev);
       },
+    );
+  }
+
+  /// Sicher einer ausgeblendeten Person zugeordnet?
+  bool _isHidden(_Line line) =>
+      line.speaker != null && line.speaker!.hidden && !line.unsure;
+
+  /// Kleiner grauer Hinweis statt des Textes. Antippen = Sprecher korrigieren.
+  Widget _hiddenWidget(_Line line, double fs) {
+    return InkWell(
+      onTap: () => _correct(line),
+      child: Padding(
+        padding: EdgeInsets.only(top: fs * 0.3),
+        child: Row(children: [
+          Icon(Icons.visibility_off, size: fs * 0.4, color: Colors.white38),
+          SizedBox(width: fs * 0.2),
+          Flexible(
+            child: Text('${line.speaker!.name} spricht',
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                    fontSize: fs * 0.4,
+                    color: Colors.white38,
+                    fontStyle: FontStyle.italic)),
+          ),
+        ]),
+      ),
     );
   }
 
@@ -387,7 +419,10 @@ class _CaptionsScreenState extends State<CaptionsScreen> {
         : line.unsure
             ? '${line.speaker!.name} ?'
             : line.speaker!.name;
-    final text = line.text.isEmpty ? '…' : line.text;
+    // Gibt es ausgeblendete Personen, Live-Text erst zeigen, wenn klar ist,
+    // wer spricht (sonst blitzt deren Text kurz auf).
+    final waitForSpeaker = line.pending && !known && store.anyHidden;
+    final text = line.text.isEmpty || waitForSpeaker ? '…' : line.text;
 
     return InkWell(
       onTap: () => _correct(line),
