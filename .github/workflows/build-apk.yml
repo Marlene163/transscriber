@@ -34,6 +34,9 @@ jobs:
 
       - run: flutter analyze --no-fatal-infos --no-fatal-warnings lib
 
+      - name: Festen Signaturschlüssel verwenden (damit Updates sich installieren lassen)
+        run: mkdir -p ~/.android && cp signing/debug.keystore ~/.android/debug.keystore
+
       - name: APK bauen (arm64, für fast alle Tablets)
         run: flutter build apk --release --split-per-abi --target-platform android-arm64
 
