@@ -47,6 +47,21 @@ class SegmentDone extends EngineEvent {
   SegmentDone(this.index, this.text, this.embedding, this.seconds);
 }
 
+/// Zwischenstand eines Satzes, der noch gesprochen wird.
+class PartialResult extends EngineEvent {
+  final int index;
+  final String text;
+  final Float32List? embedding; // Stimme der letzten ~3 s
+  final double seconds;
+  PartialResult(this.index, this.text, this.embedding, this.seconds);
+}
+
+/// Die VAD hat einen angefangenen Satz verworfen (z. B. nur ein Geräusch).
+class SegmentCancelled extends EngineEvent {
+  final int index;
+  SegmentCancelled(this.index);
+}
+
 class EnrollResult {
   final List<Float32List> embeddings;
   final double speechSeconds;
@@ -88,6 +103,12 @@ class _SegmentJob {
   _SegmentJob(this.index, this.samples);
 }
 
+class _PartialJob {
+  final int index;
+  final Float32List samples;
+  _PartialJob(this.index, this.samples);
+}
+
 class _EnrollJob {
   final int id;
   final Float32List samples;
@@ -102,6 +123,7 @@ class _EnrollReply {
 }
 
 const _cmdFlush = 'flush';
+const _cmdPartialFree = 'partialFree';
 
 // ---------------------------------------------------------------------------
 // Engine (UI-Seite)
@@ -138,6 +160,9 @@ class Engine {
         _enrollWaiters
             .remove(msg.id)
             ?.complete(EnrollResult(msg.embeddings, msg.speechSeconds));
+      } else if (msg is PartialResult) {
+        _events.add(msg);
+        _vadPort?.send(_cmdPartialFree);
       } else if (msg is EngineEvent) {
         _events.add(msg);
       }
@@ -256,6 +281,25 @@ Future<void> _vadEntry(_VadInit init) async {
     var index = 0;
     var speaking = false;
 
+    // Für Live-Text: Audio des aktuell offenen Satzes mitschreiben.
+    const prerollWindows = 10; // ~0,3 s vor der Erkennung mitnehmen
+    const partialEvery = sampleRate * 6 ~/ 10; // höchstens alle ~0,6 s
+    const partialMax = 8 * sampleRate;
+    final preroll = <Float32List>[];
+    final current = <Float32List>[];
+    var currentLen = 0;
+    var segmentOpen = false;
+    var silentSamples = 0;
+    var sinceLastPartial = 0;
+    var partialBusy = false;
+
+    void closeSegment() {
+      segmentOpen = false;
+      current.clear();
+      currentLen = 0;
+      sinceLastPartial = 0;
+    }
+
     void drain() {
       while (!vad.isEmpty()) {
         final samples = vad.front().samples;
@@ -263,6 +307,7 @@ Future<void> _vadEntry(_VadInit init) async {
         final i = index++;
         init.ui.send(SegmentStarted(i, samples.length / sampleRate));
         init.proc.send(_SegmentJob(i, samples));
+        closeSegment();
       }
     }
 
@@ -273,15 +318,66 @@ Future<void> _vadEntry(_VadInit init) async {
       }
     }
 
+    void maybePartial() {
+      if (!segmentOpen || !speaking || partialBusy) return;
+      if (currentLen < sampleRate * 6 ~/ 10 || sinceLastPartial < partialEvery) {
+        return;
+      }
+      final buf = Float32List(currentLen);
+      var off = 0;
+      for (final x in current) {
+        buf.setAll(off, x);
+        off += x.length;
+      }
+      partialBusy = true;
+      sinceLastPartial = 0;
+      init.proc.send(_PartialJob(index, buf));
+    }
+
     rx.listen((msg) {
       if (msg is Float32List) {
         vad.acceptWaveform(msg);
-        setSpeaking(vad.isDetected());
+        final s = vad.isDetected();
+
+        if (s && !segmentOpen) {
+          segmentOpen = true;
+          current
+            ..clear()
+            ..addAll(preroll);
+          currentLen = current.fold(0, (n, x) => n + x.length);
+          sinceLastPartial = currentLen;
+        }
+        if (segmentOpen) {
+          current.add(msg);
+          currentLen += msg.length;
+          sinceLastPartial += msg.length;
+          while (currentLen > partialMax && current.isNotEmpty) {
+            currentLen -= current.removeAt(0).length;
+          }
+        }
+        preroll.add(msg);
+        if (preroll.length > prerollWindows) preroll.removeAt(0);
+
+        silentSamples = s ? 0 : silentSamples + msg.length;
+        setSpeaking(s);
         drain();
+
+        // Satz angefangen, aber von der VAD verworfen (zu kurz/Geräusch).
+        if (segmentOpen && silentSamples > sampleRate) {
+          closeSegment();
+          init.ui.send(SegmentCancelled(index));
+        }
+        maybePartial();
+      } else if (msg == _cmdPartialFree) {
+        partialBusy = false;
       } else if (msg == _cmdFlush) {
         vad.flush();
         drain();
         vad.reset();
+        if (segmentOpen) {
+          closeSegment();
+          init.ui.send(SegmentCancelled(index));
+        }
         setSpeaking(false);
       }
     });
@@ -333,6 +429,17 @@ Future<void> _procEntry(_ProcInit init) async {
         final emb = secs >= 0.6 ? _embed(extractor, msg.samples) : null;
         final text = _transcribe(recognizer, msg.samples);
         init.ui.send(SegmentDone(msg.index, text, emb, secs));
+      } else if (msg is _PartialJob) {
+        final n = msg.samples.length;
+        final secs = n / sampleRate;
+        final text = _transcribe(recognizer, msg.samples);
+        Float32List? emb;
+        if (secs >= 1.0) {
+          // Nur die letzten ~3 s: wer spricht GERADE.
+          final from = n > 3 * sampleRate ? n - 3 * sampleRate : 0;
+          emb = _embed(extractor, Float32List.sublistView(msg.samples, from));
+        }
+        init.ui.send(PartialResult(msg.index, text, emb, secs));
       } else if (msg is _EnrollJob) {
         enrollVad ??= so.VoiceActivityDetector(
           config: _vadConfig(p.vad),

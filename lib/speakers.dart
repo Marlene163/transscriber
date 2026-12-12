@@ -200,15 +200,11 @@ class AppStore extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Ordnet einen Satz einer Person zu.
-  Match classify(Float32List? emb, double seconds) {
-    if (emb == null || seconds < 0.8) return const Match(null, true);
-
-    final all = [...people, ...guests];
+  (Speaker?, double, double) _rank(Float32List emb) {
     Speaker? best;
     var bestScore = -1.0;
     var secondScore = -1.0;
-    for (final s in all) {
+    for (final s in [...people, ...guests]) {
       final score = s.similarity(emb);
       if (score > bestScore) {
         secondScore = bestScore;
@@ -218,6 +214,24 @@ class AppStore extends ChangeNotifier {
         secondScore = score;
       }
     }
+    return (best, bestScore, secondScore);
+  }
+
+  /// Vermutung für einen Satz, der noch läuft. Ändert nichts (kein Lernen,
+  /// keine neuen Gäste).
+  Match peek(Float32List? emb) {
+    if (emb == null) return const Match(null, true);
+    final (best, bestScore, secondScore) = _rank(emb);
+    if (best != null && bestScore >= threshold) {
+      return Match(best, bestScore - secondScore < margin);
+    }
+    return Match(bestScore >= threshold - 0.1 ? best : null, true);
+  }
+
+  /// Ordnet einen fertigen Satz einer Person zu.
+  Match classify(Float32List? emb, double seconds) {
+    if (emb == null || seconds < 0.8) return const Match(null, true);
+    final (best, bestScore, secondScore) = _rank(emb);
 
     if (best != null && bestScore >= threshold) {
       final clear = bestScore - secondScore >= margin;

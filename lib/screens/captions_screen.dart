@@ -37,6 +37,7 @@ class _CaptionsScreenState extends State<CaptionsScreen> {
   StreamSubscription<EngineEvent>? _sub;
   bool _listening = false;
   bool _speaking = false;
+  int? _ignorePartialFor; // verworfener Satz: verspätete Zwischenstände ignorieren
 
   static const _maxLines = 300;
 
@@ -51,25 +52,54 @@ class _CaptionsScreenState extends State<CaptionsScreen> {
 
   void _onStore() => setState(() {});
 
+  _Line _lineFor(int index, double seconds) {
+    final existing = _byIndex[index];
+    if (existing != null) return existing;
+    final line = _Line(index, seconds);
+    _lines.add(line);
+    _byIndex[index] = line;
+    if (_lines.length > _maxLines) {
+      _byIndex.remove(_lines.removeAt(0).index);
+    }
+    return line;
+  }
+
+  void _removeLine(int index) {
+    final line = _byIndex.remove(index);
+    if (line != null) _lines.remove(line);
+  }
+
   void _onEvent(EngineEvent e) {
     if (!mounted) return;
     setState(() {
       switch (e) {
         case final SpeechState ev:
           _speaking = ev.speaking;
-        case final SegmentStarted ev:
-          final line = _Line(ev.index, ev.seconds);
-          _lines.add(line);
-          _byIndex[ev.index] = line;
-          if (_lines.length > _maxLines) {
-            _byIndex.remove(_lines.removeAt(0).index);
+          if (ev.speaking) _ignorePartialFor = null;
+        case final PartialResult ev:
+          // Live-Text, solange noch gesprochen wird.
+          if (ev.index == _ignorePartialFor) return;
+          final existing = _byIndex[ev.index];
+          if (existing != null && !existing.pending) return; // schon fertig
+          final line = _lineFor(ev.index, ev.seconds);
+          if (ev.text.isNotEmpty) line.text = ev.text;
+          if (ev.embedding != null) {
+            final m = store.peek(ev.embedding);
+            line
+              ..speaker = m.speaker
+              ..unsure = m.unsure;
           }
+        case final SegmentCancelled ev:
+          final line = _byIndex[ev.index];
+          if (line != null && line.pending) _removeLine(ev.index);
+          _ignorePartialFor = ev.index;
+        case final SegmentStarted ev:
+          _lineFor(ev.index, ev.seconds);
         case final SegmentDone ev:
           final line = _byIndex[ev.index];
           if (line == null) return;
           if (ev.text.isEmpty) {
-            _lines.remove(line);
-            _byIndex.remove(ev.index);
+            _removeLine(ev.index);
             return;
           }
           line
@@ -252,40 +282,30 @@ class _CaptionsScreenState extends State<CaptionsScreen> {
   }
 
   Widget _topBar() {
-    Widget btn(IconData icon, String label, VoidCallback onTap) => Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 4),
+    Widget btn(IconData icon, String label, VoidCallback onTap) => Expanded(
           child: TextButton(
             onPressed: onTap,
-            style: TextButton.styleFrom(foregroundColor: Colors.white),
-            child: Column(mainAxisSize: MainAxisSize.min, children: [
-              Icon(icon, size: 34),
-              Text(label, style: const TextStyle(fontSize: 14)),
-            ]),
+            style: TextButton.styleFrom(
+              foregroundColor: Colors.white,
+              padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 2),
+            ),
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                Icon(icon, size: 34),
+                Text(label, style: const TextStyle(fontSize: 14)),
+              ]),
+            ),
           ),
         );
 
     return Container(
       color: const Color(0xFF111111),
-      padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 8),
+      padding: const EdgeInsets.symmetric(vertical: 2, horizontal: 4),
       child: Row(children: [
         btn(Icons.record_voice_over, 'Stimmen', _openVoices),
         btn(Icons.text_decrease, 'Kleiner', () => _setFont(-6)),
         btn(Icons.text_increase, 'Größer', () => _setFont(6)),
-        const Spacer(),
-        AnimatedContainer(
-          duration: const Duration(milliseconds: 150),
-          width: 22,
-          height: 22,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: !_listening
-                ? Colors.transparent
-                : _speaking
-                    ? Colors.greenAccent
-                    : Colors.white24,
-          ),
-        ),
-        const SizedBox(width: 12),
         btn(Icons.tune, 'Einstellen', _openSettings),
         btn(Icons.delete_outline, 'Löschen', _clear),
       ]),
@@ -321,10 +341,9 @@ class _CaptionsScreenState extends State<CaptionsScreen> {
         final line = _lines[idx];
         final prev = idx > 0 ? _lines[idx - 1] : null;
         final sameAsPrev = prev != null &&
-            !prev.pending &&
-            !line.pending &&
-            !line.unsure &&
             !prev.unsure &&
+            !line.unsure &&
+            line.speaker != null &&
             prev.speaker == line.speaker;
         return _lineWidget(line, fs, showName: !sameAsPrev);
       },
@@ -332,16 +351,18 @@ class _CaptionsScreenState extends State<CaptionsScreen> {
   }
 
   Widget _lineWidget(_Line line, double fs, {required bool showName}) {
-    final color = line.unsure || line.speaker == null
-        ? unsureColor
-        : line.speaker!.color;
-    final name = line.pending
-        ? ''
-        : line.speaker == null
-            ? '?'
-            : line.unsure
-                ? '${line.speaker!.name} ?'
-                : line.speaker!.name;
+    final known = line.speaker != null;
+    final color = !known
+        ? (line.pending ? Colors.white24 : unsureColor)
+        : line.unsure
+            ? unsureColor
+            : line.speaker!.color;
+    final name = !known
+        ? (line.pending ? '' : '?')
+        : line.unsure
+            ? '${line.speaker!.name} ?'
+            : line.speaker!.name;
+    final text = line.text.isEmpty ? '…' : line.text;
 
     return InkWell(
       onTap: () => _correct(line),
@@ -349,25 +370,35 @@ class _CaptionsScreenState extends State<CaptionsScreen> {
         padding: EdgeInsets.only(top: showName ? fs * 0.45 : fs * 0.1),
         child: IntrinsicHeight(
           child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            Container(width: 8, color: line.pending ? Colors.white12 : color),
+            Container(width: 8, color: color),
             const SizedBox(width: 16),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   if (showName && name.isNotEmpty)
-                    Text(name,
-                        style: TextStyle(
-                          fontSize: fs * 0.55,
-                          fontWeight: FontWeight.bold,
-                          color: color,
-                        )),
+                    Row(children: [
+                      Flexible(
+                        child: Text(name,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: fs * 0.55,
+                              fontWeight: FontWeight.bold,
+                              color: color,
+                            )),
+                      ),
+                      if (line.pending) ...[
+                        SizedBox(width: fs * 0.25),
+                        Icon(Icons.graphic_eq, size: fs * 0.55, color: color),
+                      ],
+                    ]),
                   Text(
-                    line.pending ? '…' : line.text,
+                    text,
                     style: TextStyle(
                       fontSize: fs,
                       height: 1.25,
-                      color: line.pending ? Colors.white38 : Colors.white,
+                      // Live-Text etwas gedämpft, fertiger Text weiß.
+                      color: line.pending ? Colors.white70 : Colors.white,
                     ),
                   ),
                 ],
@@ -385,16 +416,32 @@ class _CaptionsScreenState extends State<CaptionsScreen> {
       child: SizedBox(
         width: double.infinity,
         height: 88,
-        child: FilledButton.icon(
+        child: FilledButton(
           onPressed: _toggle,
           style: FilledButton.styleFrom(
             backgroundColor:
                 _listening ? const Color(0xFFC62828) : const Color(0xFF2E7D32),
             foregroundColor: Colors.white,
           ),
-          icon: Icon(_listening ? Icons.stop : Icons.mic, size: 44),
-          label: Text(_listening ? 'Stopp' : 'Start',
-              style: const TextStyle(fontSize: 36)),
+          child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+            Icon(_listening ? Icons.stop : Icons.mic, size: 44),
+            const SizedBox(width: 12),
+            Text(_listening ? 'Stopp' : 'Start',
+                style: const TextStyle(fontSize: 36)),
+            if (_listening) ...[
+              const SizedBox(width: 20),
+              // Leuchtet, wenn gerade jemand spricht.
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 150),
+                width: 24,
+                height: 24,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: _speaking ? Colors.greenAccent : Colors.white30,
+                ),
+              ),
+            ],
+          ]),
         ),
       ),
     );
