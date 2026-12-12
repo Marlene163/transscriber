@@ -129,6 +129,9 @@ class AppStore extends ChangeNotifier {
   /// Ab welcher Ähnlichkeit eine Stimme als erkannt gilt (0..1).
   double threshold = 0.45;
 
+  /// Pause (s), nach der ein neuer Satz beginnt.
+  double pause = 0.25;
+
   /// Mindestabstand zur zweitbesten Person.
   static const margin = 0.05;
   static const maxGuests = 4;
@@ -143,6 +146,7 @@ class AppStore extends ChangeNotifier {
       final j = jsonDecode(await _file.readAsString()) as Map<String, dynamic>;
       fontSize = (j['fontSize'] as num?)?.toDouble() ?? fontSize;
       threshold = (j['threshold'] as num?)?.toDouble() ?? threshold;
+      pause = (j['pause'] as num?)?.toDouble() ?? pause;
       people
         ..clear()
         ..addAll((j['people'] as List? ?? [])
@@ -156,6 +160,7 @@ class AppStore extends ChangeNotifier {
     final j = {
       'fontSize': fontSize,
       'threshold': threshold,
+      'pause': pause,
       'people': people.map((p) => p.toJson()).toList(),
     };
     await _file.writeAsString(jsonEncode(j));

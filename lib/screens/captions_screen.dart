@@ -224,9 +224,11 @@ class _CaptionsScreenState extends State<CaptionsScreen> {
     showModalBottomSheet(
       context: context,
       backgroundColor: const Color(0xFF1A1A1A),
+      isScrollControlled: true,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setLocal) => SafeArea(
-          child: Padding(
+          child: SingleChildScrollView(
+           child: Padding(
             padding: const EdgeInsets.all(24),
             child: Column(mainAxisSize: MainAxisSize.min, children: [
               const Text('Sprechererkennung', style: TextStyle(fontSize: 26)),
@@ -248,6 +250,28 @@ class _CaptionsScreenState extends State<CaptionsScreen> {
                 },
                 onChangeEnd: (_) => store.changed(),
               ),
+              const SizedBox(height: 16),
+              const Text('Pause bis zum nächsten Satz',
+                  style: TextStyle(fontSize: 26)),
+              const SizedBox(height: 8),
+              Text(
+                'Kürzer: Sprecherwechsel werden schneller getrennt, '
+                'aber Sätze zerfallen öfter in Stücke.',
+                style: const TextStyle(fontSize: 18, color: Colors.white70),
+                textAlign: TextAlign.center,
+              ),
+              Slider(
+                value: store.pause,
+                min: 0.10,
+                max: 0.60,
+                divisions: 10,
+                label: '${(store.pause * 1000).round()} ms',
+                onChanged: (v) => setLocal(() => store.pause = v),
+                onChangeEnd: (v) {
+                  widget.engine.setPause(v);
+                  store.changed();
+                },
+              ),
               const SizedBox(height: 8),
               OutlinedButton(
                 onPressed: () {
@@ -260,6 +284,7 @@ class _CaptionsScreenState extends State<CaptionsScreen> {
                 ),
               ),
             ]),
+           ),
           ),
         ),
       ),

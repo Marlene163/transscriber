@@ -125,6 +125,11 @@ class _EnrollReply {
 const _cmdFlush = 'flush';
 const _cmdPartialFree = 'partialFree';
 
+class _SetPause {
+  final double seconds;
+  _SetPause(this.seconds);
+}
+
 // ---------------------------------------------------------------------------
 // Engine (UI-Seite)
 // ---------------------------------------------------------------------------
@@ -193,6 +198,9 @@ class Engine {
     _vadPort?.send(_cmdFlush);
   }
 
+  /// Wie lange Stille einen Satz beendet (Sekunden).
+  void setPause(double seconds) => _vadPort?.send(_SetPause(seconds));
+
   /// Stimmprobe verarbeiten: liefert mehrere Stimmabdrücke.
   Future<EnrollResult> enroll(Float32List samples) {
     final id = _enrollId++;
@@ -214,11 +222,12 @@ class Engine {
 // Gemeinsame Helfer (laufen in den Isolates)
 // ---------------------------------------------------------------------------
 
-so.VadModelConfig _vadConfig(String model) => so.VadModelConfig(
+so.VadModelConfig _vadConfig(String model, {double minSilence = 0.25}) =>
+    so.VadModelConfig(
       sileroVad: so.SileroVadModelConfig(
         model: model,
         threshold: 0.5,
-        minSilenceDuration: 0.35, // kurze Pause trennt Sätze (Sprecherwechsel)
+        minSilenceDuration: minSilence, // Pause, die Sätze trennt (Sprecherwechsel)
         minSpeechDuration: 0.25,
         windowSize: vadWindow,
         maxSpeechDuration: 8.0, // lange Monologe in Stücken anzeigen
@@ -271,7 +280,7 @@ String _transcribe(so.OfflineRecognizer r, Float32List samples) {
 Future<void> _vadEntry(_VadInit init) async {
   try {
     await so.initBindingsAsync();
-    final vad = so.VoiceActivityDetector(
+    var vad = so.VoiceActivityDetector(
       config: _vadConfig(init.paths.vad),
       bufferSizeInSeconds: 60,
     );
@@ -368,6 +377,17 @@ Future<void> _vadEntry(_VadInit init) async {
           init.ui.send(SegmentCancelled(index));
         }
         maybePartial();
+      } else if (msg is _SetPause) {
+        // VAD mit neuer Pausenlänge neu anlegen (offener Satz geht verloren).
+        vad.free();
+        vad = so.VoiceActivityDetector(
+          config: _vadConfig(init.paths.vad, minSilence: msg.seconds),
+          bufferSizeInSeconds: 60,
+        );
+        if (segmentOpen) {
+          closeSegment();
+          init.ui.send(SegmentCancelled(index));
+        }
       } else if (msg == _cmdPartialFree) {
         partialBusy = false;
       } else if (msg == _cmdFlush) {

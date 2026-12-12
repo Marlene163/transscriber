@@ -97,6 +97,7 @@ class _StartScreenState extends State<StartScreen> {
     try {
       final engine = Engine();
       await engine.init(_paths);
+      engine.setPause(_store.pause);
       _engine = engine;
       if (!mounted) return;
       setState(() => _phase = _Phase.ready);
